@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>AR Blaster - Solo</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font:600 16px system-ui;touch-action:none;user-select:none;-webkit-user-select:none}
+video,#tint,canvas{position:fixed;inset:0;width:100%;height:100%}
+video{object-fit:cover}#tint{background:#ff5ad6;opacity:.22;pointer-events:none}
+button{position:fixed;border:2px solid #fff;background:#0006;color:#fff;font:700 15px system-ui;border-radius:50%;width:76px;height:76px}
+#fire{right:calc(20px + env(safe-area-inset-right));bottom:24px;width:96px;height:96px}
+#reload{left:calc(20px + env(safe-area-inset-left));bottom:30px}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;text-align:center;background:#101a8cee;padding:20px}
+.screen button{position:static;border-radius:12px;width:220px;height:54px}
+[hidden]{display:none!important}
+</style></head><body>
+<video id="cam" playsinline muted autoplay></video><div id="tint"></div><canvas id="hud"></canvas>
+<button id="reload" hidden>RELOAD</button><button id="fire" hidden>FIRE</button>
+<div class="screen" id="start"><h1>AR BLASTER</h1><p id="msg">Turn your phone sideways. Aim at a person, or at yourself in a mirror.</p><button id="go">START</button></div>
+<div class="screen" id="win" hidden><h1>VICTORY</h1><p id="stats"></p><button id="again">PLAY AGAIN</button></div>
+<script type="module">
+const $=id=>document.getElementById(id), cam=$('cam'), cv=$('hud'), g=cv.getContext('2d');
+let detector, people=[], hp=100, ammo=12, shots=0, hits=0, kick=0, flash=0, marker=0, reloading=false, playing=false, last=0, ac;
+
+function beep(freq,len,type='square'){
+  const o=ac.createOscillator(), v=ac.createGain();
+  o.type=type; o.frequency.setValueAtTime(freq,ac.currentTime);
+  o.frequency.exponentialRampToValueAtTime(40,ac.currentTime+len);
+  v.gain.setValueAtTime(.25,ac.currentTime); v.gain.exponentialRampToValueAtTime(.001,ac.currentTime+len);
+  o.connect(v).connect(ac.destination); o.start(); o.stop(ac.currentTime+len);
+}
+
+$('go').onclick=async()=>{
+  $('go').disabled=true; $('msg').textContent='Loading camera and person detector...';
+  try{
+    ac=new AudioContext(); ac.resume();
+    cam.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}},audio:false});
+    await cam.play();
+    const V='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {ObjectDetector,FilesetResolver}=await import(V+'/+esm');
+    detector=await ObjectDetector.createFromOptions(await FilesetResolver.forVisionTasks(V+'/wasm'),{
+      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite'},
+      runningMode:'VIDEO',scoreThreshold:.4,categoryAllowlist:['person']});
+    $('start').hidden=true; $('fire').hidden=$('reload').hidden=false; playing=true;
+  }catch(e){
+    $('msg').textContent='Could not start: '+e.message+'. Allow the camera and open this page over https.';
+    $('go').disabled=false;
+  }
+};
+
+// Is the crosshair (centre of the picture) inside a person's box?
+function aimed(){
+  const x=cam.videoWidth/2, y=cam.videoHeight/2;
+  return people.find(({boundingBox:b})=>x>b.originX+b.width*.1 && x<b.originX+b.width*.9 && y>b.originY && y<b.originY+b.height);
+}
+
+function fire(){
+  if(!playing||reloading) return;
+  if(!ammo) return reload();
+  ammo--; shots++; kick=1; flash=1; beep(420,.14); navigator.vibrate?.(30);
+  const t=aimed(); if(!t) return;
+  const b=t.boundingBox, head=cam.videoHeight/2<b.originY+b.height*.22;
+  hits++; marker=1; hp=Math.max(0,hp-(head?34:12)); beep(1200,.08,'sine');
+  if(!hp){
+    playing=false; $('fire').hidden=$('reload').hidden=true; $('win').hidden=false;
+    $('stats').textContent=`${hits} hits from ${shots} shots (${Math.round(hits/shots*100)}% accuracy)`;
+  }
+}
+function reload(){
+  if(reloading||ammo===12) return;
+  reloading=true; beep(200,.3,'triangle'); setTimeout(()=>{ammo=12;reloading=false},1200);
+}
+$('fire').onpointerdown=fire; $('reload').onpointerdown=reload;
+$('again').onclick=()=>{hp=100;ammo=12;shots=hits=0;$('win').hidden=true;$('fire').hidden=$('reload').hidden=false;playing=true};
+
+function poly(colour,pts){g.fillStyle=colour;g.beginPath();pts.forEach(([x,y],i)=>i?g.lineTo(x,y):g.moveTo(x,y));g.closePath();g.fill()}
+
+function draw(now){
+  requestAnimationFrame(draw);
+  const W=innerWidth,H=innerHeight,d=devicePixelRatio||1;
+  if(cv.width!==W*d||cv.height!==H*d){cv.width=W*d;cv.height=H*d}
+  g.setTransform(d,0,0,d,0,0); g.clearRect(0,0,W,H);
+  if(!detector) return;
+  if(now-last>100 && cam.readyState>=2){last=now; people=detector.detectForVideo(cam,now).detections}
+  const cx=W/2,cy=H/2;
+  // crosshair: red when on target
+  g.strokeStyle=aimed()?'#f33':'#fff'; g.lineWidth=2; g.beginPath(); g.arc(cx,cy,10,0,7);
+  for(const [x,y] of [[1,0],[-1,0],[0,1],[0,-1]]){g.moveTo(cx+x*15,cy+y*15);g.lineTo(cx+x*24,cy+y*24)}
+  g.stroke();
+  if(marker>.05){g.strokeStyle='#ff0';g.lineWidth=4;g.beginPath();for(const x of[-1,1])for(const y of[-1,1]){g.moveTo(cx+x*9,cy+y*9);g.lineTo(cx+x*22,cy+y*22)}g.stroke()}
+  // blaster, drawn from shapes
+  const s=H/400;
+  g.save(); g.translate(W*.68+kick*14*s, H+(reloading?90*s:0)+kick*18*s); g.scale(s,s);
+  if(flash>.5) poly('#ffd34a',[[-92,-150],[-140,-190],[-105,-185],[-118,-225],[-78,-190],[-55,-205],[-65,-160]]);
+  poly('#2b2e38',[[-95,-160],[-60,-175],[70,-85],[55,-40],[-20,-70]]);
+  poly('#454a59',[[-95,-160],[-60,-175],[70,-85],[35,-92]]);
+  poly('#1b1d24',[[0,-65],[75,-60],[110,10],[35,10]]);
+  poly('#ff8a1f',[[-15,-112],[10,-117],[24,-102],[0,-96]]);
+  g.restore();
+  // health bar and ammo
+  g.fillStyle='#0008'; g.fillRect(cx-110,14,220,14);
+  g.fillStyle='#3df06a'; g.fillRect(cx-108,16,216*hp/100,10);
+  g.fillStyle='#fff'; g.textAlign='center'; g.font='700 14px system-ui'; g.fillText('ENEMY '+hp,cx,46);
+  g.textAlign='left'; g.font='700 22px system-ui'; g.fillText(reloading?'RELOADING':ammo+' / 12',W*.2,H-30);
+  kick*=.8; flash*=.6; marker*=.88;
+}
+requestAnimationFrame(draw);
+</script></body></html>
